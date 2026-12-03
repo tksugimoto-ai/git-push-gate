@@ -115,7 +115,13 @@ expect ng "ルートの .gıthub（U+0131）" origin w11b
 git switch --quiet --force-create w11c origin/main; mkdir --parents ".github/workflows/${long_s}"; echo 'on: push' > ".github/workflows/${long_s}/x.yml"; git add --all; git commit --quiet --message w11c
 expect ng ".github/workflows の下の ASCII 以外のディレクトリ（ワークフローの追加）" origin w11c
 git switch --quiet --force-create w11d origin/main; echo 'ok' > "$(printf 'docs_\303\251.md')"; git add --all; git commit --quiet --message w11d
-expect ng "ルートの ASCII 以外のファイル名" origin w11d
+expect ok "ルートの ASCII 以外のファイル名（「.」で始まらないもの）は許す" origin w11d
+git switch --quiet --force-create w11f origin/main; echo 'ok' > "$(printf '.\303\251')"; git add --all; git commit --quiet --message w11f
+expect ng "ルートの「.」で始まる ASCII 以外の名前" origin w11f
+git switch --quiet --force-create w11g origin/main; mkdir --parents GITHUB~1/actions/a; echo 'runs: evil' > GITHUB~1/actions/a/action.yml; git add --all; git commit --quiet --message w11g
+expect ng "ルートの 8.3 形式の短い名前（GITHUB~1）" origin w11g
+git switch --quiet --force-create w11h origin/main; mkdir --parents .github/ACTION~1/a; echo 'runs: evil' > .github/ACTION~1/a/action.yml; git add --all; git commit --quiet --message w11h
+expect ng ".github の直下の 8.3 形式の短い名前（ACTION~1）" origin w11h
 git switch --quiet --force-create w11e origin/main; mkdir --parents src; echo ok > "src/$(printf '\303\251').txt"; git add --all; git commit --quiet --message w11e
 expect ok "深い場所の ASCII 以外のファイル名は許す" origin w11e
 git switch --quiet --force-create w12 origin/main; git rm -r --quiet .github/actions; ln -s ../x .github/actions; git add --all; git commit --quiet --message w12
@@ -412,6 +418,12 @@ if gh_has_branch mr3; then fail=$((fail+1)); echo "FAIL 拒否した push の、
 tree=$(git rev-parse 'origin/main^{tree}'); parent=$(git rev-parse origin/main)
 for k in $(seq 5001); do parent=$(git commit-tree "$tree" -p "$parent" -m "c$k"); done
 expect ng "新しいコミットが 5001 個" origin "$parent:refs/heads/toomany"
+# 人間が基準の保護ブランチのルートに ASCII 以外の名前（「.」で始まるもの）を置いても、エージェントの push は止まらない
+( cd "$WORK_DIR/seed" && git fetch --quiet && git switch --quiet --force-create dotjp origin/main \
+  && echo x > "$(printf '.\303\251')" && git add --all && git commit --quiet --message dotjp && git push --quiet origin HEAD:main )
+git fetch --quiet
+git switch --quiet --force-create afterjp origin/main; echo a > afterjp; git add afterjp; git commit --quiet --message afterjp
+expect ok "基準の保護ブランチにある ASCII 以外の名前は許す" origin afterjp
 
 # パスフレーズ付きの鍵が未解除のとき
 if command -v ssh-agent >/dev/null; then

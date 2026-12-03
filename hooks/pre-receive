@@ -106,23 +106,31 @@ for_each_line() {
   IFS=$saved_ifs
 }
 # 大文字・小文字だけが違う .GITHUB や .github/Workflows は、取り違えのもとなので拒否。
-# ASCII 以外も拒否する。.github/actionſ（ſ は U+017F で APFS では s と同じ扱い）や .gıthub（ı は U+0131 で NTFS では I に
-# 大文字化される）のような Unicode の変種は、大文字小文字・正規化の規則を網羅できないので、守る場所（ルートと .github 直下）の
-# 名前は、印字できる ASCII だけのものに限る。ls-tree は core.quotePath=false で読み、名前を生のバイトで見る
-# （既定だと "\305\277" のような引用符付きの ASCII になる）。引用符付きになる名前（" \ や制御文字を含むもの）も拒否する。
+# 大文字・小文字を区別しないファイルシステムのランナー（macOS・Windows）で、.github と同じに扱われる名前も拒否する。
+# - Unicode の変種（.gıthub の ı は U+0131 で、NTFS では I と同じ。.github/actionſ の ſ は U+017F で、APFS では s と同じ）は、
+#   大文字小文字・正規化の規則をシェルで網羅できないので、ASCII 以外を含む名前を拒否する。
+#   ルートでは「.」で始まる名前だけ（.github と同じに扱われる名前は、必ず「.」で始まる）、.github の直下ではすべて
+# - 8.3 形式の短い名前（GITHUB~1 は、NTFS では .github の別名になりうる）。「~」と数字を含む名前を拒否する
+# 基準の保護ブランチにある名前は、人間が置いたものなので許す（日本語.md などで、エージェントの push がすべて止まらないように）。
+# ls-tree は core.quotePath=false で読み、名前を生のバイトで見る（既定だと "\305\277" のような引用符付きの ASCII になる）。
 # 範囲 [ -~] はロケールで意味が変わるので、LC_ALL=C に固定してバイト単位で比べる
 LC_ALL=C; export LC_ALL
 is_plain_ascii_name() { case "$1" in ''|*[!\ -~]*|*\"*|*\\*) return 1 ;; esac; }
+is_in_reference() { case "$NEWLINE$2$NEWLINE" in *"$NEWLINE$1$NEWLINE"*) ;; *) return 1 ;; esac; }
 is_not_github_variant() {
-  is_plain_ascii_name "$1" || return 1
-  case "$1" in .github) ;; .[gG][iI][tT][hH][uU][bB]) return 1 ;; esac
+  case "$1" in .github) return 0 ;; .[gG][iI][tT][hH][uU][bB]) return 1 ;; esac
+  # 怪しい名前（「.」で始まり ASCII 以外を含むもの、「~」と数字を含むもの）だけを、基準と比べる（すべての名前を比べると遅い）
+  case "$1" in
+    .*) is_plain_ascii_name "$1" && case "$1" in *~[0-9]*) false ;; esac ;;
+    *~[0-9]*) false ;;
+  esac || is_in_reference "$1" "$REFERENCE_ROOT_NAMES"
 }
 is_not_subdir_variant() {
-  is_plain_ascii_name "$1" || return 1
   case "$1" in
-    .github/workflows|.github/actions) ;;
+    .github/workflows|.github/actions) return 0 ;;
     .github/[wW][oO][rR][kK][fF][lL][oO][wW][sS]|.github/[aA][cC][tT][iI][oO][nN][sS]) return 1 ;;
   esac
+  { is_plain_ascii_name "$1" && case "$1" in *~[0-9]*) false ;; esac; } || is_in_reference "$1" "$REFERENCE_GITHUB_NAMES"
 }
 list_root_names() { git -c core.quotePath=false ls-tree --name-only "$1" || reject "$1 を読めません"; }
 list_github_names() { git -c core.quotePath=false ls-tree --name-only "$1" -- .github/ || reject "$1 の .github を読めません"; }
@@ -143,19 +151,21 @@ has_no_case_variants() {
 # actions と workflows を 1 つの文字列（レコード）にまとめて、基準のものと完全に一致するかを見る。
 # 区切りの行は、ls-tree の行（先頭が mode でタブを含む）には現れない形なので、中身と取り違えない
 github_set_record() { printf '%s\n%s\n%s' "$1" ':::git-push-gate actions/workflows 区切り:::' "$2"; }
-# 基準の保護ブランチのレコードを、コミットの検査の前に 1 回だけ作る
+# 基準の保護ブランチのレコードと名前の一覧を、コミットの検査の前に 1 回だけ作る
 reference_tip=$(fetched_tip "refs/heads/$REFERENCE_BRANCH")
 github_dirs_are_trees "$reference_tip" || reject "基準の保護ブランチ $REFERENCE_BRANCH の .github か .github/workflows がディレクトリではありません"
 # [ ] や if の中のコマンド置換では、読めないときの reject がサブシェルを抜けるだけになるので、先に変数に入れる
 reference_actions=$(tree_entry "$reference_tip" .github/actions) || exit 1
 reference_workflows=$(list_workflow_files "$reference_tip") || exit 1
 REFERENCE_RECORD=$(github_set_record "$reference_actions" "$reference_workflows") || reject "基準の保護ブランチ $REFERENCE_BRANCH の .github を読めません"
+REFERENCE_ROOT_NAMES=$(list_root_names "$reference_tip") || exit 1
+REFERENCE_GITHUB_NAMES=$(list_github_names "$reference_tip") || exit 1
 # check_commit ref コミット: そのコミット 1 つを検査する。通らなければ拒否して終わる
 check_commit() {
   # ブランチにはコミットだけを置かせる（注釈付きタグのオブジェクトなども ls-tree は中を見てしまう）
   [ "$(git cat-file -t "$2" 2>/dev/null || true)" = commit ] || reject "$1: コミット以外は push できません"
   github_dirs_are_trees "$2" || reject "$1: .github か .github/workflows がディレクトリではありません"
-  has_no_case_variants "$2" || reject "$1: 大文字・小文字だけが違う .github / workflows / actions や、ルートと .github 直下の ASCII 以外（引用符付きになる）名前は使えません"
+  has_no_case_variants "$2" || reject "$1: .github / workflows / actions と紛らわしい名前（大文字・小文字だけが違うもの、ルートの「.」で始まる名前や .github の直下の ASCII 以外を含む名前、「~」と数字を含む名前）は使えません"
   pushed_workflows=$(list_workflow_files "$2") || exit 1
   pushed_actions=$(tree_entry "$2" .github/actions) || exit 1
   pushed_record=$(github_set_record "$pushed_actions" "$pushed_workflows") || reject "$1: .github を読めません"
