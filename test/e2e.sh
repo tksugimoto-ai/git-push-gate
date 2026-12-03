@@ -305,8 +305,9 @@ for i in $(seq 15); do grep -q " refs/heads/featlog " "$WORK_DIR/logs_follow" &&
 check "logs は、起動した後の push の記録も表示する" \
   'grep -q " refs/heads/featlog " "$WORK_DIR/logs_follow" && ! grep -q " refs/heads/feat3 " "$WORK_DIR/logs_follow"'
 kill "$logs_pid" 2>/dev/null || true; wait "$logs_pid" 2>/dev/null || true
-check "logs は、行数に数字以外を受け付けない" \
-  '! docker exec "$CONTAINER_PREFIX-gate" logs "1; id" >"$WORK_DIR/out" 2>&1 && grep -q 使い方 "$WORK_DIR/out"'
+check "logs は、行数に数字以外や 7 桁以上を受け付けない" \
+  '! docker exec "$CONTAINER_PREFIX-gate" logs "1; id" >"$WORK_DIR/out" 2>&1 && grep -q 使い方 "$WORK_DIR/out" &&
+   ! docker exec "$CONTAINER_PREFIX-gate" logs 1234567 >"$WORK_DIR/out" 2>&1 && grep -q 使い方 "$WORK_DIR/out"'
 # 記録のファイルが root しか読めないファイルへのシンボリックリンクに差し替えられても、中身を表示しない（git ユーザーで読む）
 docker exec "$CONTAINER_PREFIX-gate" su -s /bin/sh git -c 'mv /srv/git/repo.git/push-gate.log /srv/git/repo.git/push-gate.log.saved && ln -s /etc/shadow /srv/git/repo.git/push-gate.log'
 check "logs は、シンボリックリンクの先の root しか読めないファイルを表示しない" \

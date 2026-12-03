@@ -6,7 +6,8 @@
 set -eu
 LOG_FILE=/srv/git/repo.git/push-gate.log
 lines=${1:-20}
-case "$lines" in ''|*[!0-9]*) echo "使い方: logs [直近の行数]" >&2; exit 1 ;; esac
+case "$lines" in ''|*[!0-9]*) echo "使い方: logs [直近の行数（6 桁まで）]" >&2; exit 1 ;; esac
+[ "${#lines}" -le 6 ] || { echo "使い方: logs [直近の行数（6 桁まで）]" >&2; exit 1; }
 [ -e "$LOG_FILE" ] || echo "logs: まだ記録がありません。最初の push を待ちます" >&2
 # 記録のファイルは git ユーザーの持ち物なので、git ユーザーで読む
 # （root で読むと、ファイルがシンボリックリンクに差し替えられたときに、root しか読めないファイルを表示してしまう）。
