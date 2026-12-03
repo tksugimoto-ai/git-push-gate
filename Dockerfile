@@ -8,9 +8,9 @@ RUN apk add --no-cache git openssh-server openssh-client flock \
  && printf 'PasswordAuthentication no\nKbdInteractiveAuthentication no\nPermitRootLogin no\nAllowUsers git\nDisableForwarding yes\nAllowAgentForwarding no\nClientAliveInterval 30\nClientAliveCountMax 4\n' >> /etc/ssh/sshd_config
 
 COPY hooks/pre-receive /usr/local/share/git-push-gate/pre-receive
-COPY bin/git-push-gate bin/unlock /usr/local/bin/
+COPY bin/git-push-gate bin/unlock bin/logs /usr/local/bin/
 COPY entrypoint.sh /entrypoint.sh
-RUN chmod 755 /usr/local/bin/git-push-gate /usr/local/bin/unlock /entrypoint.sh /usr/local/share/git-push-gate/pre-receive
+RUN chmod 755 /usr/local/bin/git-push-gate /usr/local/bin/unlock /usr/local/bin/logs /entrypoint.sh /usr/local/share/git-push-gate/pre-receive
 
 VOLUME /srv/git
 EXPOSE 22

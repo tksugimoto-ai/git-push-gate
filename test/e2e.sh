@@ -294,6 +294,24 @@ check "unlock 後の push が GitHub に届く" \
 check "unlock 後も develop への push は拒否" \
   '! client "$(commit e) && git push --quiet origin HEAD:develop" && grep -q git-push-gate: "$WORK_DIR/out"'
 check "push した更新が記録されている" 'docker exec "$CONTAINER_PREFIX-gate" grep -q " refs/heads/feat3 " /srv/git/repo.git/push-gate.log'
+# logs コマンド: 直近の記録を表示し、その後の記録も追い続ける
+check "logs は直近の記録を表示する" \
+  'docker exec "$CONTAINER_PREFIX-gate" timeout 3 logs 5 >"$WORK_DIR/out" 2>&1; grep -q " refs/heads/feat3 " "$WORK_DIR/out"'
+docker exec "$CONTAINER_PREFIX-gate" timeout 20 logs 0 > "$WORK_DIR/logs_follow" 2>&1 &
+logs_pid=$!
+sleep 2
+client "git switch --quiet --create featlog && $(commit k) && git push --quiet origin featlog" || true
+for i in $(seq 15); do grep -q " refs/heads/featlog " "$WORK_DIR/logs_follow" && break; sleep 1; done
+check "logs は、起動した後の push の記録も表示する" \
+  'grep -q " refs/heads/featlog " "$WORK_DIR/logs_follow" && ! grep -q " refs/heads/feat3 " "$WORK_DIR/logs_follow"'
+kill "$logs_pid" 2>/dev/null || true; wait "$logs_pid" 2>/dev/null || true
+check "logs は、行数に数字以外を受け付けない" \
+  '! docker exec "$CONTAINER_PREFIX-gate" logs "1; id" >"$WORK_DIR/out" 2>&1 && grep -q 使い方 "$WORK_DIR/out"'
+# 記録のファイルが root しか読めないファイルへのシンボリックリンクに差し替えられても、中身を表示しない（git ユーザーで読む）
+docker exec "$CONTAINER_PREFIX-gate" su -s /bin/sh git -c 'mv /srv/git/repo.git/push-gate.log /srv/git/repo.git/push-gate.log.saved && ln -s /etc/shadow /srv/git/repo.git/push-gate.log'
+check "logs は、シンボリックリンクの先の root しか読めないファイルを表示しない" \
+  'docker exec "$CONTAINER_PREFIX-gate" timeout 3 logs >"$WORK_DIR/out" 2>&1; grep -q "Permission denied" "$WORK_DIR/out" && ! grep -Eq "^[a-z_-]+:[^ ]*:" "$WORK_DIR/out"'
+docker exec "$CONTAINER_PREFIX-gate" su -s /bin/sh git -c 'rm /srv/git/repo.git/push-gate.log && mv /srv/git/repo.git/push-gate.log.saved /srv/git/repo.git/push-gate.log'
 check "鍵がエージェントに読み込まれている" \
   'docker exec "$CONTAINER_PREFIX-gate" su -s /bin/sh git -c "SSH_AUTH_SOCK=/run/git-push-gate/agent.sock ssh-add -l" | grep -q gate-pp'
 

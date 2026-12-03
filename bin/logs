@@ -1,0 +1,14 @@
+#!/bin/sh
+# ホストから実行する: docker compose exec git-push-gate logs [行数]
+# push の記録（GitHub に push できた更新、拒否した push と理由、push 以外のコマンドの試み）を、
+# 直近の行（既定 20 行）から表示し、追い続ける（Ctrl-C で終わる）。
+# 起動時のメッセージと sshd（接続や認証の失敗）は、docker compose logs --follow git-push-gate で見る
+set -eu
+LOG_FILE=/srv/git/repo.git/push-gate.log
+lines=${1:-20}
+case "$lines" in ''|*[!0-9]*) echo "使い方: logs [直近の行数]" >&2; exit 1 ;; esac
+[ -e "$LOG_FILE" ] || echo "logs: まだ記録がありません。最初の push を待ちます" >&2
+# 記録のファイルは git ユーザーの持ち物なので、git ユーザーで読む
+# （root で読むと、ファイルがシンボリックリンクに差し替えられたときに、root しか読めないファイルを表示してしまう）。
+# -F: ファイルが置き換えられたり、まだなかったりしても、追い続ける（busybox の tail に長い形はない）
+exec su -s /bin/sh git -c "exec tail -n $lines -F $LOG_FILE"
