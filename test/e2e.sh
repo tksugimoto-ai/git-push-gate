@@ -169,12 +169,14 @@ check "compose で起動したゲートも、main への push は拒否" '! RUN_
 compose down --volumes --rmi local >/dev/null 2>&1
 
 # client/setup.sh: devcontainer に見立てたコンテナの中で実行し、push 先をゲートに向ける
-docker run --detach --name "$CONTAINER_PREFIX-dev" --network "$NETWORK" --volume "$ROOT/client:/client:ro" --volume "$WORK_DIR:/w:ro" \
+docker run --detach --name "$CONTAINER_PREFIX-dev" --network "$NETWORK" --volume "$ROOT/client:/client:ro" \
   --entrypoint sh "$IMAGE" -c 'adduser -D -u 1001 dev && sleep 1000000' >/dev/null
 until docker exec "$CONTAINER_PREFIX-dev" id dev >/dev/null 2>&1; do sleep 1; done
+# $WORK_DIR は mktemp -d で作るので、ほかのユーザー（dev）からは入れない。必要なファイルだけを渡す
+docker cp "$WORK_DIR/gate_ci.yml" "$CONTAINER_PREFIX-dev:/tmp/gate_ci.yml" && docker exec "$CONTAINER_PREFIX-dev" chmod 644 /tmp/gate_ci.yml
 docker exec --user dev "$CONTAINER_PREFIX-dev" sh -c "mkdir /home/dev/ws && cd /home/dev/ws && git init --quiet --initial-branch viasetup &&
   git remote add origin https://github.invalid/repo.git &&
-  mkdir -p .github/workflows && cp /w/gate_ci.yml .github/workflows/ci.yml && git add .github/workflows/ci.yml &&
+  mkdir -p .github/workflows && cp /tmp/gate_ci.yml .github/workflows/ci.yml && git add .github/workflows/ci.yml &&
   $(commit x | sed 's/git commit/git -c user.name=t -c user.email=t@example.com commit/')"
 gate_host_key=$(docker exec "$CONTAINER_PREFIX-gate" cat /srv/git/ssh_host_keys/ssh_host_ed25519_key.pub)
 setup() { docker exec --user dev --workdir /home/dev/ws "$CONTAINER_PREFIX-dev" sh /client/setup.sh gate 22 "$gate_host_key"; }
