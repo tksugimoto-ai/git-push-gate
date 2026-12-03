@@ -209,7 +209,7 @@ devcontainer をリビルドすると `~/.ssh` が消えるので、0.・2.・3.
 | push の記録（GitHub に push できた更新、拒否した push と理由、push 以外のコマンドの試み） | `docker compose exec git-push-gate logs` | ボリュームにあるので、コンテナを作り直しても残る |
 | 起動時のメッセージ（設定の間違い、登録したクライアントの鍵、fetch の警告）と sshd（接続、認証の失敗） | `docker compose logs --follow git-push-gate` | コンテナを作り直すと消える |
 
-`logs` は、直近の 20 行を表示し、端末で実行したときは、その後の記録を追い続けます（Ctrl-C で終わる）。`logs 100` のように、表示する直近の行数を指定できます。パイプでつないだとき（`logs 1000 | grep REJECTED` など）は、表示して終わります（端末がないと Ctrl-C がコンテナの中に届かず、追い続ける `tail` がコンテナに残るため）。push の記録はフックが git ユーザーで書くもので、docker logs には出ません。
+`logs` は、直近の 20 行を表示し、端末で実行したときは、その後の記録を追い続けます（Ctrl-C で終わる）。`logs 100` のように、表示する直近の行数を指定できます。パイプでつないだとき（`logs 1000 | grep REJECTED` など）は、表示して終わります（端末がないと Ctrl-C がコンテナの中に届かず、追い続ける `tail` がコンテナに残るため）。記録の中の制御文字（エスケープシーケンスなど）は、表示する前に取り除きます。push の記録はフックが git ユーザーで書くもので、docker logs には出ません。
 
 devcontainer の compose にゲートを入れたときは、`docker compose exec` の代わりに、コンテナ名を指定して `docker exec -it <コンテナ名> logs` を使ってください（上記「3. devcontainer 側の push 先を設定する」）。`-it` がないと、追い続けません。
 

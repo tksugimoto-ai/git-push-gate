@@ -16,5 +16,11 @@ else
   follow=""
 fi
 # 記録のファイルは git ユーザーの持ち物なので、git ユーザーで読む
-# （root で読むと、ファイルがシンボリックリンクに差し替えられたときに、root しか読めないファイルを表示してしまう）
-exec su -s /bin/sh git -c "exec tail -n $lines $follow $LOG_FILE"
+# （root で読むと、ファイルがシンボリックリンクに差し替えられたときに、root しか読めないファイルを表示してしまう）。
+# 表示する前に、改行とタブ以外の制御文字（エスケープシーケンスなど）を取り除く。フックは書かないが、
+# 記録のファイルを書き換えられたときに、端末を操作されないように（ASCII 以外は、拒否の理由が日本語なので残す）。
+# シグナル（Ctrl-C や timeout）を受けたら、tail と tr もまとめて止める（パイプラインは exec できないので、
+# 裏で動かして wait する。シェルは、前で動くコマンドが終わるまで trap を実行しないが、wait なら中断される）
+exec su -s /bin/sh git -c "trap 'trap - INT TERM HUP; kill 0' INT TERM HUP
+  tail -n $lines $follow $LOG_FILE | tr -d '\\000-\\010\\013-\\037\\177' &
+  wait \$!"

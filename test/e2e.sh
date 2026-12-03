@@ -317,6 +317,10 @@ check "logs を timeout で止めると、tail もコンテナに残らない" \
 check "logs は、行数に数字以外や 7 桁以上を受け付けない" \
   '! docker exec "$CONTAINER_PREFIX-gate" logs "1; id" >"$WORK_DIR/out" 2>&1 && grep -q 使い方 "$WORK_DIR/out" &&
    ! docker exec "$CONTAINER_PREFIX-gate" logs 1234567 >"$WORK_DIR/out" 2>&1 && grep -q 使い方 "$WORK_DIR/out"'
+check "logs は、記録の中の制御文字（エスケープシーケンスなど）を表示しない" \
+  'gate_git_sh "cp $LOG $LOG.saved && printf \"x \\033]0;pwned\\007\\033[2K\\rFAKE\\n\" >> $LOG" &&
+   docker exec "$CONTAINER_PREFIX-gate" logs 1 >"$WORK_DIR/out" 2>&1; gate_git_sh "mv $LOG.saved $LOG";
+   grep -q "FAKE" "$WORK_DIR/out" && ! LC_ALL=C grep -q "$(printf "[\001-\010\013-\037\177]")" "$WORK_DIR/out"'
 # 記録のファイルが root しか読めないファイルへのシンボリックリンクに差し替えられても、中身を表示しない（git ユーザーで読む）
 check "logs は、シンボリックリンクの先の root しか読めないファイルを表示しない" \
   'gate_git_sh "mv $LOG $LOG.saved && ln -s /etc/shadow $LOG" &&
