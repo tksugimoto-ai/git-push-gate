@@ -79,8 +79,8 @@ done
 # - push 先の今の内容も基準にしない。人間が試しているワークフロー（保護していないブランチ）や、
 #   人間が直す前の古い版の上に、エージェントのコードを載せて動かせてしまうため
 WORKFLOWS_DIR=.github/workflows
-# 1 回の push で新しく持ち込めるコミットの数の上限。これを超える巨大な履歴は、1 コミットずつの検査が
-# ロックを持ったまま長時間かかるので、拒否する（CLOSED に倒す）。通常の作業では十分に大きい
+# 1 回の push で新しく持ち込めるコミットの数の上限（push 全体で数える）。1 コミットずつの検査がロックを持ったまま
+# 長時間かからないよう、超えたら拒否する
 NEW_COMMIT_LIMIT=5000
 # git の失敗を「項目なし」と取り違えないよう、どれも失敗したら拒否する（github_dirs_are_trees などは if や || の中で
 # 呼ばれ、set -e が効かないため、明示的に確かめる）
@@ -124,11 +124,21 @@ is_not_subdir_variant() {
     .github/[wW][oO][rR][kK][fF][lL][oO][wW][sS]|.github/[aA][cC][tT][iI][oO][nN][sS]) return 1 ;;
   esac
 }
+list_root_names() { git -c core.quotePath=false ls-tree --name-only "$1" || reject "$1 を読めません"; }
+list_github_names() { git -c core.quotePath=false ls-tree --name-only "$1" -- .github/ || reject "$1 の .github を読めません"; }
+# 前のコミットと名前の一覧が同じなら、確かめ直さない（ルートに項目の多い木を共有するコミットを、たくさん push されても速いように）
+checked_root_names=""; checked_github_names=""
 has_no_case_variants() {
-  root_names=$(git -c core.quotePath=false ls-tree --name-only "$1") || reject "$1 を読めません"
-  for_each_line "$root_names" is_not_github_variant || return 1
-  github_names=$(git -c core.quotePath=false ls-tree --name-only "$1" -- .github/) || reject "$1 の .github を読めません"
-  for_each_line "$github_names" is_not_subdir_variant
+  root_names=$(list_root_names "$1") || exit 1
+  if [ "$root_names" != "$checked_root_names" ]; then
+    for_each_line "$root_names" is_not_github_variant || return 1
+    checked_root_names=$root_names
+  fi
+  github_names=$(list_github_names "$1") || exit 1
+  if [ "$github_names" != "$checked_github_names" ]; then
+    for_each_line "$github_names" is_not_subdir_variant || return 1
+    checked_github_names=$github_names
+  fi
 }
 # actions と workflows を 1 つの文字列（レコード）にまとめて、基準のものと完全に一致するかを見る。
 # 区切りの行は、ls-tree の行（先頭が mode でタブを含む）には現れない形なので、中身と取り違えない
@@ -140,8 +150,7 @@ github_dirs_are_trees "$reference_tip" || reject "基準の保護ブランチ $R
 reference_actions=$(tree_entry "$reference_tip" .github/actions) || exit 1
 reference_workflows=$(list_workflow_files "$reference_tip") || exit 1
 REFERENCE_RECORD=$(github_set_record "$reference_actions" "$reference_workflows") || reject "基準の保護ブランチ $REFERENCE_BRANCH の .github を読めません"
-# check_commit ref コミット: そのコミット 1 つの .github を検査する。通らなければ拒否して終わる。
-# 見るのはコミットの「中身」。履歴のどこに置かれているか（位置）は見ない（上記）
+# check_commit ref コミット: そのコミット 1 つを検査する。通らなければ拒否して終わる
 check_commit() {
   # ブランチにはコミットだけを置かせる（注釈付きタグのオブジェクトなども ls-tree は中を見てしまう）
   [ "$(git cat-file -t "$2" 2>/dev/null || true)" = commit ] || reject "$1: コミット以外は push できません"
@@ -153,33 +162,11 @@ check_commit() {
   [ "$pushed_record" = "$REFERENCE_RECORD" ] \
     || reject "$1: .github/workflows か .github/actions が $REFERENCE_BRANCH と同一ではないため拒否（途中のコミットも含む）。$REFERENCE_BRANCH に rebase するか、人間が push してください"
 }
-# check_new_commits ref 先端のコミット: この push が新しく持ち込むコミットすべてと先端を検査する。
-# 「新しく持ち込むコミット」= 先端から辿れて、ゲートが既に持つ GitHub のブランチのどれからも辿れないもの。
-# 以前は先端だけを見ていたため、PR のマージが、検査していない中間コミットや分岐点（マージベース）の中身を
-# 継ぎ合わせられた。中間コミットが「ブランチが指さないから動かない」のは head の実行の話で、マージベースや
-# rename の材料としては使われるので、そこを塞ぐ。中身の検査は位置と無関係にすべての新しいコミットに及ぶ
-check_new_commit_line() { check_commit "$check_commit_ref" "$1"; }
-check_new_commits() {
-  check_commit_ref=$1
-  # 先端は必ず検査する。既存の ref から辿れる古いコミット（人間が直す前のワークフローを持つ版など）を
-  # 指していても、今の保護ブランチと一致しない版は拒否するため（rev-list では既存 ref 内のコミットは出ない）
-  check_commit "$1" "$2"
-  # --branches は直前に fetch した GitHub のブランチ（refs/heads/*）だけを指す。ゲートはこれしか ref を
-  # 持たず、エージェントはゲート以外で ref を作れない（PR 用のトークンは Contents: read）ので、これが
-  # 「既に GitHub にある＝検査済みか、保護ブランチ由来の人間の版」の集合になる。同じ push 内で先に処理した
-  # 別のブランチはまだ ref になっていないため、その分のコミットも重複して検査される（抜けは生じない）。
-  # 巨大な履歴を持ち込まれてロックを持ったまま止まらないよう、上限を超えたら CLOSED に倒して（拒否して）止める。
-  # まず上限 + 1 個目があるかだけを見て（走査はその分で打ち切られる）、なければ全件を列挙する
-  overflow=$(git rev-list --skip="$NEW_COMMIT_LIMIT" --max-count=1 "$2" --not --branches) \
-    || reject "$1: 新しいコミットを数えられません"
-  [ -z "$overflow" ] || reject "$1: 一度に push できる新しいコミットは $NEW_COMMIT_LIMIT 個までです。分けて push してください"
-  new_commits=$(git rev-list "$2" --not --branches) || reject "$1: 新しいコミットを列挙できません"
-  for_each_line "$new_commits" check_new_commit_line
-}
+check_new_commit_line() { check_commit "コミット $1" "$1"; }
 
 # --- 受け取った更新を 1 行ずつ検査する ---
 set --   # GitHub に push するときの引数（--force-with-lease と push の指定）を、ここに足していく
-accepted_log=""; ref_count=0; created_or_updated_branches=""
+accepted_log=""; ref_count=0; created_or_updated_branches=""; new_tips=""
 while IFS= read -r update_line; do
   # 1 回の push の ref の数に上限を付ける（数が多いと判定に時間がかかり、確かめた GitHub の状態が古くなる）
   ref_count=$((ref_count + 1)); [ "$ref_count" -le 50 ] || reject "一度に push できる ref は 50 個までです。分けて push してください"
@@ -246,7 +233,10 @@ while IFS= read -r update_line; do
     [ -n "$fetched_oid" ] || reject "$ref は GitHub にありません"
     push_spec=":$ref"                       # ブランチ削除
   else
-    check_new_commits "$ref" "$new_oid"
+    # 先端は必ず検査する（GitHub にもうある古いコミットを指していても、今の基準と同一でなければ拒否する）。
+    # 途中のコミットは、ループの後で push 全体の分をまとめて検査する
+    check_commit "$ref" "$new_oid"
+    new_tips="$new_tips $new_oid"
     push_spec="$new_oid:$ref"
     # 同じ名前のタグがないかを後で確かめる（削除は紛らわしさをなくすので許す）
     created_or_updated_branches="$created_or_updated_branches $branch_name"
@@ -260,6 +250,23 @@ done
 reject_if_signaled
 # receive-pack は更新がなければフックを呼ばないので、0 件は何かがおかしい（成功にすると、検査していない ref が手元に残る）
 [ $# -gt 0 ] || reject "更新の指定がありません"
+
+# --- この push が新しく持ち込むコミットすべてを検査する ---
+# 「新しく持ち込むコミット」= push する先端から辿れて、ゲートが持つ GitHub のブランチのどれからも辿れないもの。
+# --branches は直前に fetch した GitHub のブランチ（refs/heads/*）だけを指す。ゲートはこれしか ref を持たず、
+# エージェントはゲート以外で ref を作れない（PR 用のトークンは Contents: read）ので、これが「GitHub にもうある」集合になる。
+# 先端をまとめて 1 回で数えるので、ref をまたいだ重複は 1 回だけ検査し、上限も push 全体で数える。
+# まず上限 + 1 個目があるかだけを見て（走査はそこで打ち切られる）、なければ全件を列挙する
+if [ -n "$new_tips" ]; then
+  # shellcheck disable=SC2086
+  overflow=$(git rev-list --skip="$NEW_COMMIT_LIMIT" --max-count=1 $new_tips --not --branches) \
+    || reject "新しいコミットを数えられません"
+  [ -z "$overflow" ] || reject "一度に push できる新しいコミットは $NEW_COMMIT_LIMIT 個までです。分けて push してください"
+  # shellcheck disable=SC2086
+  new_commits=$(git rev-list $new_tips --not --branches) || reject "新しいコミットを列挙できません"
+  for_each_line "$new_commits" check_new_commit_line
+fi
+reject_if_signaled
 
 # --- GitHub の今の状態を確かめる ---
 # push する直前に 1 回だけ確かめる。判定は受け付けの前に fetch した値で行ったので、

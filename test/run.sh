@@ -400,6 +400,18 @@ git switch --quiet --force-create splice-a splice-base; git mv foo/deploy.yml .g
 git switch --quiet --force-create splice-b splice-base; printf 'on: pull_request\npermissions: write-all\n' > foo/deploy.yml; git commit --quiet --all --message sideB
 expect ng "rename での継ぎ合わせ: main と同じ一覧の先端でも、develop の一覧の途中のコミットは拒否" origin splice-a
 expect ng "rename での継ぎ合わせ: develop の一覧のブランチは拒否" origin splice-b
+# 複数の ref を 1 回で push（同じコミットを共有する。途中のコミットは push 全体でまとめて検査する）
+git switch --quiet --force-create mr origin/main; echo r1 > r1; git add r1; git commit --quiet --message r1; echo r2 > r2; git add r2; git commit --quiet --message r2
+expect ok "同じコミットを共有する複数の ref" origin mr:refs/heads/mr1 mr:refs/heads/mr2
+git switch --quiet --force-create mrbad origin/main; git rm --quiet .github/workflows/ci.yml; git commit --quiet --message mrbad1
+git checkout --quiet origin/main -- .github/workflows/ci.yml; git commit --quiet --message mrbad2
+expect ng "複数の ref の一方の途中のコミットが基準と違えば、すべて拒否" origin mr:refs/heads/mr3 mrbad:refs/heads/mr4
+gh_has_branch() { git --git-dir="$WORK_DIR/gh.git" rev-parse --quiet --verify "refs/heads/$1" >/dev/null; }
+if gh_has_branch mr3; then fail=$((fail+1)); echo "FAIL 拒否した push の、もう一方の ref が GitHub にある"; else pass=$((pass+1)); echo "ok   拒否した push の、もう一方の ref も GitHub にない"; fi
+# 新しいコミットの数の上限（push 全体で 5000 個まで）
+tree=$(git rev-parse 'origin/main^{tree}'); parent=$(git rev-parse origin/main)
+for k in $(seq 5001); do parent=$(git commit-tree "$tree" -p "$parent" -m "c$k"); done
+expect ng "新しいコミットが 5001 個" origin "$parent:refs/heads/toomany"
 
 # パスフレーズ付きの鍵が未解除のとき
 if command -v ssh-agent >/dev/null; then
