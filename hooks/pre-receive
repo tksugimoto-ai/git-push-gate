@@ -51,6 +51,8 @@ ALLOWED_PREFIXES=$(git config --get gate.allowedPrefixes) && [ -n "$ALLOWED_PREF
 # shellcheck disable=SC2086
 set -- $PROTECTED_BRANCHES
 [ $# -gt 0 ] || reject "gate.protected が設定されていないか、空です"
+# ワークフローと複合アクションの基準にする保護ブランチ（先頭に書いたもの。下の「ワークフローと複合アクションの検査」）
+REFERENCE_BRANCH=$1
 PROTECTED_BRANCHES_LOWER=$(to_lower "$PROTECTED_BRANCHES") || reject "小文字に変換できません"
 # 下の .github の比較は、木が正しい形（項目が並んでいて重複がない）であることを前提にしている。
 # 並びの壊れた木では ls-tree に .github が見えず、比較をすり抜けるので、fsck が無効なら受け付けない
@@ -66,12 +68,20 @@ done
 
 # --- ワークフローと複合アクションの検査 ---
 # ワークフローと複合アクションは、エージェントには変更させない（人間が push する）。
-# 許すのは、保護ブランチのどれか 1 つと同じ内容だけ（ワークフローのファイルを消すのは可）。
-# 中身は解析しない（GitHub のパーサーとの解釈の違いや、PR のマージコミットで組み合わされた内容を
-# 突かれるため）。履歴（親や分岐点）も使わない（エージェントが自由に作れるため）。
-# push 先の今の内容も基準にしない。人間が試しているワークフロー（保護していないブランチ）や、
-# 人間が直す前の古い版の上に、エージェントのコードを載せて動かせてしまうため
+# 許すのは、基準の保護ブランチ（PROTECTED_BRANCHES の先頭）1 つと「完全に同一」の内容だけ。
+# - 中身は解析しない（GitHub のパーサーとの解釈の違いや、PR のマージコミットで組み合わされた内容を突かれるため）
+# - 先端だけでなく、この push が新しく持ち込むコミットすべてを確かめる。PR のマージコミット（refs/pull/N/merge）は、
+#   中間のコミットや分岐点（マージベース）の中身も材料にするため（履歴の形は信用せず、各コミットの中身を見る）
+# - 部分集合（ファイルを消したもの）も、基準が複数あることも許さない。新しく持ち込むコミットの .github が
+#   すべて同じ 1 つの版なら、マージ（rename やディレクトリの rename の検出を含む）で .github に別の中身は入らない。
+#   基準が 2 つ（ファイルの一覧が違う main と develop など）あると、一方にしかないパスへの rename で、
+#   .github の外に置いたエージェントの中身を継ぎ合わせられる
+# - push 先の今の内容も基準にしない。人間が試しているワークフロー（保護していないブランチ）や、
+#   人間が直す前の古い版の上に、エージェントのコードを載せて動かせてしまうため
 WORKFLOWS_DIR=.github/workflows
+# 1 回の push で新しく持ち込めるコミットの数の上限（push 全体で数える）。1 コミットずつの検査がロックを持ったまま
+# 長時間かからないよう、超えたら拒否する
+NEW_COMMIT_LIMIT=5000
 # git の失敗を「項目なし」と取り違えないよう、どれも失敗したら拒否する（github_dirs_are_trees などは if や || の中で
 # 呼ばれ、set -e が効かないため、明示的に確かめる）
 # tree_entry コミット パス: そのパスの項目（mode type oid と、引用符付きのパス）。なければ空
@@ -95,45 +105,78 @@ for_each_line() {
   done
   IFS=$saved_ifs
 }
-# 大文字・小文字だけが違う .GITHUB や .github/Workflows は、取り違えのもとなので拒否
-is_not_github_variant() { case "$1" in .github) ;; .[gG][iI][tT][hH][uU][bB]) return 1 ;; esac; }
+# 大文字・小文字だけが違う .GITHUB や .github/Workflows は、取り違えのもとなので拒否。
+# 大文字・小文字を区別しないファイルシステムのランナー（macOS・Windows）で、.github と同じに扱われる名前も拒否する。
+# - Unicode の変種（.gıthub の ı は U+0131 で、NTFS では I と同じ。.github/actionſ の ſ は U+017F で、APFS では s と同じ）は、
+#   大文字小文字・正規化の規則をシェルで網羅できないので、ASCII 以外を含む名前を拒否する。
+#   ルートでは「.」で始まる名前だけ（.github と同じに扱われる名前は、必ず「.」で始まる）、.github の直下ではすべて
+# - 8.3 形式の短い名前（GITHUB~1 は、NTFS では .github の別名になりうる）。「~」と数字を含む名前を拒否する
+# 基準の保護ブランチにある名前は、人間が置いたものなので許す（日本語.md などで、エージェントの push がすべて止まらないように）。
+# ls-tree は core.quotePath=false で読み、名前を生のバイトで見る（既定だと "\305\277" のような引用符付きの ASCII になる）。
+# 範囲 [ -~] はロケールで意味が変わるので、LC_ALL=C に固定してバイト単位で比べる
+LC_ALL=C; export LC_ALL
+is_plain_ascii_name() { case "$1" in ''|*[!\ -~]*|*\"*|*\\*) return 1 ;; esac; }
+is_in_reference() { case "$NEWLINE$2$NEWLINE" in *"$NEWLINE$1$NEWLINE"*) ;; *) return 1 ;; esac; }
+is_not_github_variant() {
+  case "$1" in .github) return 0 ;; .[gG][iI][tT][hH][uU][bB]) return 1 ;; esac
+  # 怪しい名前（「.」で始まり ASCII 以外を含むもの、「~」と数字を含むもの）だけを、基準と比べる（すべての名前を比べると遅い）
+  case "$1" in
+    .*) is_plain_ascii_name "$1" && case "$1" in *~[0-9]*) false ;; esac ;;
+    *~[0-9]*) false ;;
+  esac || is_in_reference "$1" "$REFERENCE_ROOT_NAMES"
+}
 is_not_subdir_variant() {
   case "$1" in
-    .github/workflows|.github/actions) ;;
+    .github/workflows|.github/actions) return 0 ;;
     .github/[wW][oO][rR][kK][fF][lL][oO][wW][sS]|.github/[aA][cC][tT][iI][oO][nN][sS]) return 1 ;;
   esac
+  { is_plain_ascii_name "$1" && case "$1" in *~[0-9]*) false ;; esac; } || is_in_reference "$1" "$REFERENCE_GITHUB_NAMES"
 }
+list_root_names() { git -c core.quotePath=false ls-tree --name-only "$1" || reject "$1 を読めません"; }
+list_github_names() { git -c core.quotePath=false ls-tree --name-only "$1" -- .github/ || reject "$1 の .github を読めません"; }
+# 前のコミットと名前の一覧が同じなら、確かめ直さない（ルートに項目の多い木を共有するコミットを、たくさん push されても速いように）
+checked_root_names=""; checked_github_names=""
 has_no_case_variants() {
-  root_names=$(git ls-tree --name-only "$1") || reject "$1 を読めません"
-  for_each_line "$root_names" is_not_github_variant || return 1
-  github_names=$(git ls-tree --name-only "$1" -- .github/) || reject "$1 の .github を読めません"
-  for_each_line "$github_names" is_not_subdir_variant
+  root_names=$(list_root_names "$1") || exit 1
+  if [ "$root_names" != "$checked_root_names" ]; then
+    for_each_line "$root_names" is_not_github_variant || return 1
+    checked_root_names=$root_names
+  fi
+  github_names=$(list_github_names "$1") || exit 1
+  if [ "$github_names" != "$checked_github_names" ]; then
+    for_each_line "$github_names" is_not_subdir_variant || return 1
+    checked_github_names=$github_names
+  fi
 }
-# all_lines_allowed 行の一覧 許す行の一覧: 前者のすべての行が後者にあれば真（grep を使わず、シェルだけで比べる）
-is_allowed_line() { case "$NEWLINE$allowed_lines$NEWLINE" in *"$NEWLINE$1$NEWLINE"*) ;; *) return 1 ;; esac; }
-all_lines_allowed() { allowed_lines=$2; for_each_line "$1" is_allowed_line; }
-# check_commit ref コミット: push されたコミットの .github を検査する。通らなければ拒否して終わる
+# actions と workflows を 1 つの文字列（レコード）にまとめて、基準のものと完全に一致するかを見る。
+# 区切りの行は、ls-tree の行（先頭が mode でタブを含む）には現れない形なので、中身と取り違えない
+github_set_record() { printf '%s\n%s\n%s' "$1" ':::git-push-gate actions/workflows 区切り:::' "$2"; }
+# 基準の保護ブランチのレコードと名前の一覧を、コミットの検査の前に 1 回だけ作る
+reference_tip=$(fetched_tip "refs/heads/$REFERENCE_BRANCH")
+github_dirs_are_trees "$reference_tip" || reject "基準の保護ブランチ $REFERENCE_BRANCH の .github か .github/workflows がディレクトリではありません"
+# [ ] や if の中のコマンド置換では、読めないときの reject がサブシェルを抜けるだけになるので、先に変数に入れる
+reference_actions=$(tree_entry "$reference_tip" .github/actions) || exit 1
+reference_workflows=$(list_workflow_files "$reference_tip") || exit 1
+REFERENCE_RECORD=$(github_set_record "$reference_actions" "$reference_workflows") || reject "基準の保護ブランチ $REFERENCE_BRANCH の .github を読めません"
+REFERENCE_ROOT_NAMES=$(list_root_names "$reference_tip") || exit 1
+REFERENCE_GITHUB_NAMES=$(list_github_names "$reference_tip") || exit 1
+# check_commit ref コミット: そのコミット 1 つを検査する。通らなければ拒否して終わる
 check_commit() {
   # ブランチにはコミットだけを置かせる（注釈付きタグのオブジェクトなども ls-tree は中を見てしまう）
   [ "$(git cat-file -t "$2" 2>/dev/null || true)" = commit ] || reject "$1: コミット以外は push できません"
   github_dirs_are_trees "$2" || reject "$1: .github か .github/workflows がディレクトリではありません"
-  has_no_case_variants "$2" || reject "$1: 大文字・小文字だけが違う .github / workflows / actions は使えません"
+  has_no_case_variants "$2" || reject "$1: .github / workflows / actions と紛らわしい名前（大文字・小文字だけが違うもの、ルートの「.」で始まる名前や .github の直下の ASCII 以外を含む名前、「~」と数字を含む名前）は使えません"
   pushed_workflows=$(list_workflow_files "$2") || exit 1
   pushed_actions=$(tree_entry "$2" .github/actions) || exit 1
-  for branch in $PROTECTED_BRANCHES; do
-    protected_tip=$(fetched_tip "refs/heads/$branch"); github_dirs_are_trees "$protected_tip" || continue
-    # [ ] や if の中のコマンド置換では、読めないときの reject がサブシェルを抜けるだけで空と比べてしまうので、先に変数に入れる
-    protected_actions=$(tree_entry "$protected_tip" .github/actions) || exit 1
-    [ "$pushed_actions" = "$protected_actions" ] || continue
-    protected_workflows=$(list_workflow_files "$protected_tip") || exit 1
-    if all_lines_allowed "$pushed_workflows" "$protected_workflows"; then return 0; fi
-  done
-  reject "$1: .github/workflows か .github/actions が、どの保護ブランチとも一致しないため拒否。main に rebase するか、人間が push してください"
+  pushed_record=$(github_set_record "$pushed_actions" "$pushed_workflows") || reject "$1: .github を読めません"
+  [ "$pushed_record" = "$REFERENCE_RECORD" ] \
+    || reject "$1: .github/workflows か .github/actions が $REFERENCE_BRANCH と同一ではないため拒否（途中のコミットも含む）。$REFERENCE_BRANCH に rebase するか、人間が push してください"
 }
+check_new_commit_line() { check_commit "コミット $1" "$1"; }
 
 # --- 受け取った更新を 1 行ずつ検査する ---
 set --   # GitHub に push するときの引数（--force-with-lease と push の指定）を、ここに足していく
-accepted_log=""; ref_count=0; created_or_updated_branches=""
+accepted_log=""; ref_count=0; created_or_updated_branches=""; new_tips=""
 while IFS= read -r update_line; do
   # 1 回の push の ref の数に上限を付ける（数が多いと判定に時間がかかり、確かめた GitHub の状態が古くなる）
   ref_count=$((ref_count + 1)); [ "$ref_count" -le 50 ] || reject "一度に push できる ref は 50 個までです。分けて push してください"
@@ -168,6 +211,20 @@ while IFS= read -r update_line; do
     head|refs/*|heads/*|tags/*|remotes/*|pull/*|-*|*/refs/*|*/head) reject "$ref は紛らわしい名前のため拒否" ;;
   esac
   if is_object_id "$branch_name_lower"; then reject "$ref は紛らわしい名前のため拒否"; fi
+  # origin/main や upstream/main のような名前は、ローカルのブランチ refs/heads/origin/main ができると、
+  # git の短い名前の解決が本物のリモート追跡ブランチ refs/remotes/origin/main より先にそちらを選ぶ
+  # （警告が 1 行出るだけ）。人間が origin/main を土台に rebase / merge / reset すると、エージェントのコミットが main に入る。
+  # 『短い名前 X を refs/heads/X が先に奪う』形を塞ぐ。remote の名前（origin・upstream。単独のものも含む）で始まる名前と、
+  # 保護ブランチ名で終わる名前（x/main は、短い名前 main を使う場面や、remote 名が別でも <remote>/main を奪う形になる）を拒否する。
+  # origin-cleanup のように、/ で区切られていない名前は拒否しない。保護ブランチは固定せず、設定から作る
+  case "$branch_name_lower" in
+    origin|upstream|origin/*|upstream/*) reject "$ref は remote 名と紛らわしい名前のため拒否" ;;
+  esac
+  for protected_lower in $PROTECTED_BRANCHES_LOWER; do
+    case "$branch_name_lower" in
+      */"$protected_lower") reject "$ref は保護ブランチ名で終わる紛らわしい名前のため拒否" ;;
+    esac
+  done
   # 保護ブランチ（大文字・小文字だけが違う Main なども含む）
   case " $PROTECTED_BRANCHES_LOWER " in *" $branch_name_lower "*) reject "$ref への push は禁止" ;; esac
   # 許可する接頭辞（ALLOWED_BRANCH_PREFIXES）が設定されていれば、それ以外のブランチは作成・更新・削除させない
@@ -186,7 +243,10 @@ while IFS= read -r update_line; do
     [ -n "$fetched_oid" ] || reject "$ref は GitHub にありません"
     push_spec=":$ref"                       # ブランチ削除
   else
+    # 先端は必ず検査する（GitHub にもうある古いコミットを指していても、今の基準と同一でなければ拒否する）。
+    # 途中のコミットは、ループの後で push 全体の分をまとめて検査する
     check_commit "$ref" "$new_oid"
+    new_tips="$new_tips $new_oid"
     push_spec="$new_oid:$ref"
     # 同じ名前のタグがないかを後で確かめる（削除は紛らわしさをなくすので許す）
     created_or_updated_branches="$created_or_updated_branches $branch_name"
@@ -200,6 +260,23 @@ done
 reject_if_signaled
 # receive-pack は更新がなければフックを呼ばないので、0 件は何かがおかしい（成功にすると、検査していない ref が手元に残る）
 [ $# -gt 0 ] || reject "更新の指定がありません"
+
+# --- この push が新しく持ち込むコミットすべてを検査する ---
+# 「新しく持ち込むコミット」= push する先端から辿れて、ゲートが持つ GitHub のブランチのどれからも辿れないもの。
+# --branches は直前に fetch した GitHub のブランチ（refs/heads/*）だけを指す。ゲートはこれしか ref を持たず、
+# エージェントはゲート以外で ref を作れない（PR 用のトークンは Contents: read）ので、これが「GitHub にもうある」集合になる。
+# 先端をまとめて 1 回で数えるので、ref をまたいだ重複は 1 回だけ検査し、上限も push 全体で数える。
+# まず上限 + 1 個目があるかだけを見て（走査はそこで打ち切られる）、なければ全件を列挙する
+if [ -n "$new_tips" ]; then
+  # shellcheck disable=SC2086
+  overflow=$(git rev-list --skip="$NEW_COMMIT_LIMIT" --max-count=1 $new_tips --not --branches) \
+    || reject "新しいコミットを数えられません"
+  [ -z "$overflow" ] || reject "一度に push できる新しいコミットは $NEW_COMMIT_LIMIT 個までです。分けて push してください"
+  # shellcheck disable=SC2086
+  new_commits=$(git rev-list $new_tips --not --branches) || reject "新しいコミットを列挙できません"
+  for_each_line "$new_commits" check_new_commit_line
+fi
+reject_if_signaled
 
 # --- GitHub の今の状態を確かめる ---
 # push する直前に 1 回だけ確かめる。判定は受け付けの前に fetch した値で行ったので、
