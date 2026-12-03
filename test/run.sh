@@ -193,7 +193,7 @@ git fetch --quiet
 git switch --quiet --force-create mix origin/main; git checkout --quiet origin/develop -- .github/workflows/dev-only.yml; git commit --quiet --message mix
 expect ng "main と develop の版を混ぜたコミット" origin mix
 git switch --quiet --force-create dvok origin/develop; echo d > d; git add d; git commit --quiet --message dvok
-expect ok "develop の内容そのままのコミット" origin dvok
+expect ng "develop の内容そのままのコミット（基準は先頭の保護ブランチ main だけ）" origin dvok
 # 2 回に分けても混ぜられない（develop の内容のブランチに、main の .github/actions を載せる）
 git checkout --quiet origin/main -- .github/actions; git commit --quiet --message mix2
 expect ng "2 回に分けて main と develop の版を混ぜる" origin dvok
@@ -387,6 +387,19 @@ expect ng "F2: ci.yml だけに減らす（main の部分集合）" origin f2b
 # 2 つとも揃っていれば（main と完全一致）通る
 git switch --quiet --force-create f2ok origin/main; echo f2 > f2; git add f2; git commit --quiet --message f2ok
 expect ok "F2 の後: main と完全一致なら通る" origin f2ok
+# 保護ブランチどうしでワークフローの一覧が違うときの、rename での継ぎ合わせ（develop は main から deploy.yml だけを消したもの）。
+# base: develop と同じ一覧 + .github の外に deploy.yml と同じ中身。sideA: それを .github/workflows に rename（main と同じ一覧）。
+# sideB: develop と同じ一覧のまま、外の deploy.yml を書き換える。基準が main と develop の 2 つだと、どのコミットも
+# どれかと一致して通り、sideA と sideB のマージで、書き換えた中身が .github/workflows/deploy.yml に入る
+( cd "$WORK_DIR/seed" && git fetch --quiet && git switch --quiet --force-create f2dev origin/main \
+  && git rm --quiet .github/workflows/deploy.yml && git commit --quiet --message "develop には deploy.yml がない" && git push --quiet --force origin HEAD:develop )
+git fetch --quiet
+git switch --quiet --force-create splice-base origin/develop
+mkdir --parents foo; git show origin/main:.github/workflows/deploy.yml > foo/deploy.yml; git add foo; git commit --quiet --message base
+git switch --quiet --force-create splice-a splice-base; git mv foo/deploy.yml .github/workflows/deploy.yml; git commit --quiet --message sideA
+git switch --quiet --force-create splice-b splice-base; printf 'on: pull_request\npermissions: write-all\n' > foo/deploy.yml; git commit --quiet --all --message sideB
+expect ng "rename での継ぎ合わせ: main と同じ一覧の先端でも、develop の一覧の途中のコミットは拒否" origin splice-a
+expect ng "rename での継ぎ合わせ: develop の一覧のブランチは拒否" origin splice-b
 
 # パスフレーズ付きの鍵が未解除のとき
 if command -v ssh-agent >/dev/null; then

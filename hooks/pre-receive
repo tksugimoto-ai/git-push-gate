@@ -51,6 +51,8 @@ ALLOWED_PREFIXES=$(git config --get gate.allowedPrefixes) && [ -n "$ALLOWED_PREF
 # shellcheck disable=SC2086
 set -- $PROTECTED_BRANCHES
 [ $# -gt 0 ] || reject "gate.protected が設定されていないか、空です"
+# ワークフローと複合アクションの基準にする保護ブランチ（先頭に書いたもの。下の「ワークフローと複合アクションの検査」）
+REFERENCE_BRANCH=$1
 PROTECTED_BRANCHES_LOWER=$(to_lower "$PROTECTED_BRANCHES") || reject "小文字に変換できません"
 # 下の .github の比較は、木が正しい形（項目が並んでいて重複がない）であることを前提にしている。
 # 並びの壊れた木では ls-tree に .github が見えず、比較をすり抜けるので、fsck が無効なら受け付けない
@@ -66,20 +68,16 @@ done
 
 # --- ワークフローと複合アクションの検査 ---
 # ワークフローと複合アクションは、エージェントには変更させない（人間が push する）。
-# 許すのは、保護ブランチのどれか 1 つと「完全に同一」の内容だけ。ファイルを 1 つでも消したり、
-# 一部だけを持ち込んだりした一覧（部分集合）は許さない。欠けた一覧は、PR のマージで別のブランチの
-# 版と継ぎ合わせて、誰も書いていないワークフローを組み立てる材料になるため（rename で別のパスから
-# ワークフローの位置に持ち込む手口を含む）。
-# さらに、先端のコミットだけでなく、この push が「新しく持ち込むコミット」すべてについて確かめる。
-# PR のマージコミット（refs/pull/N/merge）は、先端だけを見ていては検査されない中間コミットや
-# 分岐点（マージベース）の中身を継ぎ合わせられるため。先端だけの検査では、この材料を縛れない。
-# 中身は解析しない（GitHub のパーサーとの解釈の違いや、PR のマージコミットで組み合わされた内容を
-# 突かれるため）。
-# 履歴（親や分岐点）の「位置」は信用しない（エージェントが自由に作れるため）。ただし、ここで確かめるのは
-# 各コミットの「中身」であって、それがどこに置かれているか（位置）ではない。位置を信用しないことと、
-# すべての新しいコミットの中身を確かめることは別のこと。
-# push 先の今の内容も基準にしない。人間が試しているワークフロー（保護していないブランチ）や、
-# 人間が直す前の古い版の上に、エージェントのコードを載せて動かせてしまうため
+# 許すのは、基準の保護ブランチ（PROTECTED_BRANCHES の先頭）1 つと「完全に同一」の内容だけ。
+# - 中身は解析しない（GitHub のパーサーとの解釈の違いや、PR のマージコミットで組み合わされた内容を突かれるため）
+# - 先端だけでなく、この push が新しく持ち込むコミットすべてを確かめる。PR のマージコミット（refs/pull/N/merge）は、
+#   中間のコミットや分岐点（マージベース）の中身も材料にするため（履歴の形は信用せず、各コミットの中身を見る）
+# - 部分集合（ファイルを消したもの）も、基準が複数あることも許さない。新しく持ち込むコミットの .github が
+#   すべて同じ 1 つの版なら、マージ（rename やディレクトリの rename の検出を含む）で .github に別の中身は入らない。
+#   基準が 2 つ（ファイルの一覧が違う main と develop など）あると、一方にしかないパスへの rename で、
+#   .github の外に置いたエージェントの中身を継ぎ合わせられる
+# - push 先の今の内容も基準にしない。人間が試しているワークフロー（保護していないブランチ）や、
+#   人間が直す前の古い版の上に、エージェントのコードを載せて動かせてしまうため
 WORKFLOWS_DIR=.github/workflows
 # 1 回の push で新しく持ち込めるコミットの数の上限。これを超える巨大な履歴は、1 コミットずつの検査が
 # ロックを持ったまま長時間かかるので、拒否する（CLOSED に倒す）。通常の作業では十分に大きい
@@ -132,36 +130,16 @@ has_no_case_variants() {
   github_names=$(git -c core.quotePath=false ls-tree --name-only "$1" -- .github/) || reject "$1 の .github を読めません"
   for_each_line "$github_names" is_not_subdir_variant
 }
-# actions と workflows は同じ 1 つの保護ブランチのものと一致していなければならない（別々のブランチの
-# 組み合わせは不可）ので、両者を 1 つの「レコード」にまとめて、保護ブランチのレコードと完全一致するかを見る。
-# GITHUB_SET_MARK はレコード内（actions と workflows の間）の区切り、GITHUB_SET_SEP はレコード間の区切り。
-# どちらも ls-tree の行（先頭が mode でタブを含む）には現れない形なので、中身と取り違えない
-GITHUB_SET_MARK=':::git-push-gate actions/workflows 区切り:::'
-GITHUB_SET_SEP=':::git-push-gate 保護セット境界:::'
-# github_set_record actions workflows: 1 コミット分のレコードを作る（$(...) で呼ぶので末尾改行は落ちるが、
-# 保護側・push 側の両方で同じ関数を使うので、落ち方もそろう）
-github_set_record() { printf '%s\n%s\n%s' "$1" "$GITHUB_SET_MARK" "$2"; }
-# 保護ブランチのレコードを、コミットの検査の前に 1 回だけ作る（コミットごとに読み直すと、たくさんの
-# コミットを含む push でロックを持ったまま長時間動き続けるため）。各レコードを SEP で挟んでつなぐ。
-# .github がディレクトリでない保護ブランチは、中身を列挙できないので、基準から外す（= 一致させない）
-PROTECTED_GITHUB_SETS=""
-for branch in $PROTECTED_BRANCHES; do
-  protected_tip=$(fetched_tip "refs/heads/$branch"); github_dirs_are_trees "$protected_tip" || continue
-  # [ ] や if の中のコマンド置換では、読めないときの reject がサブシェルを抜けるだけになるので、先に変数に入れる
-  protected_actions=$(tree_entry "$protected_tip" .github/actions) || exit 1
-  protected_workflows=$(list_workflow_files "$protected_tip") || exit 1
-  protected_record=$(github_set_record "$protected_actions" "$protected_workflows") || reject "保護ブランチ $branch の .github を読めません"
-  PROTECTED_GITHUB_SETS="$PROTECTED_GITHUB_SETS$GITHUB_SET_SEP$NEWLINE$protected_record$NEWLINE"
-done
-PROTECTED_GITHUB_SETS="$PROTECTED_GITHUB_SETS$GITHUB_SET_SEP"
-# github_set_is_protected レコード: そのレコードが保護ブランチのどれかと完全一致すれば真（case だけで比べる）。
-# どのレコードも SEP で挟まれているので、SEP レコード SEP の形で引けば、部分集合は一致しない
-github_set_is_protected() {
-  case "$PROTECTED_GITHUB_SETS" in
-    *"$GITHUB_SET_SEP$NEWLINE$1$NEWLINE$GITHUB_SET_SEP"*) ;;
-    *) return 1 ;;
-  esac
-}
+# actions と workflows を 1 つの文字列（レコード）にまとめて、基準のものと完全に一致するかを見る。
+# 区切りの行は、ls-tree の行（先頭が mode でタブを含む）には現れない形なので、中身と取り違えない
+github_set_record() { printf '%s\n%s\n%s' "$1" ':::git-push-gate actions/workflows 区切り:::' "$2"; }
+# 基準の保護ブランチのレコードを、コミットの検査の前に 1 回だけ作る
+reference_tip=$(fetched_tip "refs/heads/$REFERENCE_BRANCH")
+github_dirs_are_trees "$reference_tip" || reject "基準の保護ブランチ $REFERENCE_BRANCH の .github か .github/workflows がディレクトリではありません"
+# [ ] や if の中のコマンド置換では、読めないときの reject がサブシェルを抜けるだけになるので、先に変数に入れる
+reference_actions=$(tree_entry "$reference_tip" .github/actions) || exit 1
+reference_workflows=$(list_workflow_files "$reference_tip") || exit 1
+REFERENCE_RECORD=$(github_set_record "$reference_actions" "$reference_workflows") || reject "基準の保護ブランチ $REFERENCE_BRANCH の .github を読めません"
 # check_commit ref コミット: そのコミット 1 つの .github を検査する。通らなければ拒否して終わる。
 # 見るのはコミットの「中身」。履歴のどこに置かれているか（位置）は見ない（上記）
 check_commit() {
@@ -172,8 +150,8 @@ check_commit() {
   pushed_workflows=$(list_workflow_files "$2") || exit 1
   pushed_actions=$(tree_entry "$2" .github/actions) || exit 1
   pushed_record=$(github_set_record "$pushed_actions" "$pushed_workflows") || reject "$1: .github を読めません"
-  github_set_is_protected "$pushed_record" \
-    || reject "$1: .github/workflows か .github/actions が、どの保護ブランチとも完全一致しないため拒否。main に rebase するか、人間が push してください"
+  [ "$pushed_record" = "$REFERENCE_RECORD" ] \
+    || reject "$1: .github/workflows か .github/actions が $REFERENCE_BRANCH と同一ではないため拒否（途中のコミットも含む）。$REFERENCE_BRANCH に rebase するか、人間が push してください"
 }
 # check_new_commits ref 先端のコミット: この push が新しく持ち込むコミットすべてと先端を検査する。
 # 「新しく持ち込むコミット」= 先端から辿れて、ゲートが既に持つ GitHub のブランチのどれからも辿れないもの。
