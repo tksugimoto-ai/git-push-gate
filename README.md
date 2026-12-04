@@ -97,6 +97,8 @@ devcontainer (エージェント)                git-push-gate コンテナ     
 4. ゲートを起動する
 5. devcontainer の push 先を、ゲートに向ける
 
+Docker と Compose v2（`docker compose`）が要ります。古い `docker-compose`（v1）は、このリポジトリの compose のファイル（設定ディレクトリのマウントの `create_host_path`）を読めません。
+
 ### 1. ゲートの置き方を選ぶ
 
 |  | A. 単独で起動する | B. devcontainer の compose に入れる |
