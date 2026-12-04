@@ -234,6 +234,12 @@ B（devcontainer の compose に入れる）: [examples/compose.yaml](examples/c
 | `/config` | 設定ディレクトリ（手順 2・3 で作ったもの）。読み取り専用で可。クライアント用の秘密鍵は置かない |
 | `/srv/git` | 中継用の bare リポジトリと sshd のホスト鍵（ボリューム推奨） |
 
+#### 起動しないとき
+
+- `docker compose up` が、コンテナを作る前に止まることがあります（`UPSTREAM` がない、設定ディレクトリがない、など）。このときはコンテナがないので、ログはなく、`docker compose up` を実行した端末に出たメッセージが手がかりです。
+- コンテナが起動に失敗すると、再起動を繰り返します（`docker compose ps` で `Restarting` と表示される）。理由は `docker compose logs git-push-gate` で見られます。設定の問題は、まとめて表示されます。
+- `logs` コマンド（下記「ログを見る」）は、動いているコンテナの中で実行するものなので、起動に失敗しているときは使えません。
+
 ### 5. devcontainer の push 先を、ゲートに向ける
 
 devcontainer の中で [client/setup.sh](client/setup.sh)（コメントを除いて 50 行足らず）を実行します。ホストで実行するスクリプトはありません。setup.sh は次のことをします。書き込むのは `~/.ssh` と `.git/config` だけで、利用側のリポジトリにコミットされるものはありません。
