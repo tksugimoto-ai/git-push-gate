@@ -1,0 +1,26 @@
+#!/bin/sh
+# ホストから実行する: docker compose exec git-push-gate logs [行数]
+# push の記録（GitHub に push できた更新、拒否した push と理由、push 以外のコマンドの試み）の直近の行（既定 20 行）を表示する。
+# 端末で実行したときは、その後の記録も追い続ける（Ctrl-C で終わる）。パイプなど端末でないときは、表示して終わる
+# （端末がないと Ctrl-C がコンテナの中に届かず、追い続ける tail がコンテナに残るため）。
+# 起動時のメッセージと sshd（接続や認証の失敗）は、docker compose logs --follow git-push-gate で見る
+set -eu
+LOG_FILE=/srv/git/repo.git/push-gate.log
+lines=${1:-20}
+case "$lines" in ''|*[!0-9]*) echo "使い方: logs [直近の行数（6 桁まで）]" >&2; exit 1 ;; esac
+[ "${#lines}" -le 6 ] || { echo "使い方: logs [直近の行数（6 桁まで）]" >&2; exit 1; }
+if [ -t 1 ]; then
+  follow=-F   # ファイルが置き換えられたり、まだなかったりしても、追い続ける（busybox の tail に長い形はない）
+  [ -e "$LOG_FILE" ] || echo "logs: まだ記録がありません。最初の push を待ちます" >&2
+else
+  follow=""
+fi
+# 記録のファイルは git ユーザーの持ち物なので、git ユーザーで読む
+# （root で読むと、ファイルがシンボリックリンクに差し替えられたときに、root しか読めないファイルを表示してしまう）。
+# 表示する前に、改行とタブ以外の制御文字（エスケープシーケンスなど）を取り除く。フックは書かないが、
+# 記録のファイルを書き換えられたときに、端末を操作されないように（ASCII 以外は、拒否の理由が日本語なので残す）。
+# シグナル（Ctrl-C や timeout）を受けたら、tail と tr もまとめて止める（パイプラインは exec できないので、
+# 裏で動かして wait する。シェルは、前で動くコマンドが終わるまで trap を実行しないが、wait なら中断される）
+exec su -s /bin/sh git -c "trap 'trap - INT TERM HUP; kill 0' INT TERM HUP
+  tail -n $lines $follow $LOG_FILE | tr -d '\\000-\\010\\013-\\037\\177' &
+  wait \$!"
