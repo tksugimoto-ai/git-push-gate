@@ -260,7 +260,7 @@ devcontainer の中で [client/setup.sh](client/setup.sh)（コメントを除�
    docker compose exec git-push-gate cat /srv/git/ssh_host_keys/ssh_host_ed25519_key.pub
    ```
 
-2. devcontainer の中で、ワークスペースのディレクトリで setup.sh を実行します。setup.sh は、このリポジトリから内容を貼り付けるなどして持ち込みます（ワークスペースに置くならコミットしない）。ゲートのアドレスとポートは、手順 1 の表の「devcontainer から見たゲート」です。
+2. devcontainer の中で、ワークスペースのディレクトリで setup.sh を実行します。setup.sh は、このリポジトリから内容を貼り付けるなどして持ち込みます（ワークスペースに置くならコミットしない）。ゲートのアドレスとポートは、上の「1. ゲートの置き方を選ぶ」の表の「devcontainer から見たゲート」です。
 
    ```sh
    sh setup.sh host.docker.internal 2222 'ssh-ed25519 AAAA... git-push-gate'   # A、Docker Desktop
@@ -270,7 +270,7 @@ devcontainer の中で [client/setup.sh](client/setup.sh)（コメントを除�
 
    秘密の情報を使わないので、AI エージェントに頼んでもかまいません（その場合も、0. の「確かめ方」は先に人間が済ませてください）。例: 「client/setup.sh の内容で ~/setup.sh を作り、`sh ~/setup.sh git-push-gate 22 '<ホスト鍵>'` を実行して、表示された公開鍵を教えて」
 
-3. 表示された公開鍵を、ホストで、設定ディレクトリ（手順 2）の `client_keys.pub` に足し、ゲートだけを再起動します（`docker compose restart git-push-gate`。パスフレーズ付きの鍵なら、この後もう一度 `unlock`）。
+3. 表示された公開鍵を、ホストで、設定ディレクトリ（上の「2. 設定ディレクトリを作る」）の `client_keys.pub` に足し、ゲートだけを再起動します（`docker compose restart git-push-gate`。パスフレーズ付きの鍵なら、この後もう一度 `unlock`）。
    - **シェルのコマンド（`echo '…' >> client_keys.pub` など）では貼らず、エディタで貼ってください。** エージェントが出した文字列に `'` や `$(…)` が紛れていると、ホストで実行されてしまいます。
    - 貼るのは `ssh-ed25519 AAAA… git-push-gate-client` の 1 行だけです。ゲートは、この形でない行があると起動を止め、起動時に登録した鍵のフィンガープリントをログ（`docker compose logs git-push-gate`）に出します。
 
