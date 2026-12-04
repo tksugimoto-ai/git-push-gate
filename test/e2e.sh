@@ -263,6 +263,11 @@ start_gate_token "$GITHUB_TOKEN" --env "UPSTREAM=https://x-access-token:secret@e
 https://github.com/git/repo.git"
 check "PAT: 複数行の UPSTREAM は起動せず、ログにも出さない" \
   'gate_stopped "UPSTREAM に改行があります" && ! docker logs "$CONTAINER_PREFIX-gate" 2>&1 | grep -q secret'
+start_gate_token "$GITHUB_TOKEN x" --env UPSTREAM=git@github.com:repo.git --env 'PROTECTED_BRANCHES=release/*'
+check "設定の問題は、1 つずつではなく、まとめて表示して起動しない" \
+  'gate_stopped "設定に問題があるため起動できません" && docker logs "$CONTAINER_PREFIX-gate" >"$WORK_DIR/out" 2>&1 &&
+   grep -q "トークンを 1 行だけ" "$WORK_DIR/out" && grep -q "https://github.com/owner/repo.git の形" "$WORK_DIR/out" &&
+   grep -q "PROTECTED_BRANCHES にパターンは使えません" "$WORK_DIR/out"'
 start_gate_token "$GITHUB_TOKEN"
 run "cp /w/github_key_plain /w/config/github_key"
 docker restart "$CONTAINER_PREFIX-gate" >/dev/null 2>&1 || true
