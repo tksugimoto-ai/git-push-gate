@@ -170,7 +170,7 @@ ssh-keygen -lf known_hosts
 
 `UPSTREAM`（手順 4）は `git@github.com:owner/repo.git` の形にします。
 
-パスフレーズ付きの鍵の場合は、`github_key.pub` も同じディレクトリに置いたままにしてください。起動後は鍵がロックされた状態になり、エージェントからの push は「ロックされています」というエラーで止まります。ホストで一度だけ次を実行すると、コンテナを止めるまで有効になります。
+パスフレーズ付きの鍵の場合は、`github_key.pub` も同じディレクトリに置いたままにしてください。起動後は鍵がロックされた状態になり、エージェントからの push は「ロックされています」というエラーで止まります。手順 4 でゲートを起動した後に、ホストで一度だけ次を実行すると、コンテナを止めるまで有効になります。
 
 ```sh
 docker compose exec git-push-gate unlock
@@ -232,7 +232,7 @@ B（devcontainer の compose に入れる）: [examples/compose.yaml](examples/c
 
 | マウント先 | 内容 |
 |---|---|
-| `/config` | 設定ディレクトリ（手順 2・3 で作ったもの）。読み取り専用で可。クライアント用の秘密鍵は置かない |
+| `/config` | 設定ディレクトリ（手順 2・3 で作ったもの）。SSH 鍵なら `github_key`・`known_hosts`・`client_keys.pub`（パスフレーズ付きなら `github_key.pub` も）、PAT なら `github_token`・`client_keys.pub`（`known_hosts` は要らない）。読み取り専用で可。クライアント用の秘密鍵は置かない |
 | `/srv/git` | 中継用の bare リポジトリと sshd のホスト鍵（ボリューム推奨） |
 
 #### 起動しないとき
