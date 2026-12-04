@@ -268,6 +268,9 @@ check "設定の問題は、1 つずつではなく、まとめて表示して�
   'gate_stopped "設定に問題があるため起動できません" && docker logs "$CONTAINER_PREFIX-gate" >"$WORK_DIR/out" 2>&1 &&
    grep -q "トークンを 1 行だけ" "$WORK_DIR/out" && grep -q "https://github.com/owner/repo.git の形" "$WORK_DIR/out" &&
    grep -q "PROTECTED_BRANCHES にパターンは使えません" "$WORK_DIR/out"'
+start_gate_token "" && run "rm -f /w/config/github_token && mkdir /w/config/github_token" && docker restart "$CONTAINER_PREFIX-gate" >/dev/null 2>&1 || true
+check "PAT: github_token を読めなければ、そう表示して起動しない" 'gate_stopped "github_token を読めません"'
+run "rmdir /w/config/github_token"
 start_gate_token "$GITHUB_TOKEN"
 run "cp /w/github_key_plain /w/config/github_key"
 docker restart "$CONTAINER_PREFIX-gate" >/dev/null 2>&1 || true
