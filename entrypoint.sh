@@ -67,7 +67,7 @@ case "$UPSTREAM" in *"$NEWLINE"*) problem "UPSTREAM に改行があります"; U
 esac
 if [ "$auth_method" = token ]; then
   # トークンは 1 行で、GitHub のトークンに使われる文字（英数字と _）だけ。credential helper の出力に、別の行を紛れ込ませないように
-  github_token=$(cat "$CONFIG_DIR/github_token")
+  github_token=$(cat "$CONFIG_DIR/github_token" 2>/dev/null) || github_token=""
   case "$github_token" in
     ''|*[!A-Za-z0-9_]*) problem "$CONFIG_DIR/github_token には、トークンを 1 行だけ書いてください（英数字と _ のみ。前後に空白を付けない）" ;;
     *) [ "${#github_token}" -ge 20 ] || problem "$CONFIG_DIR/github_token が短すぎます（トークンを書いてください）" ;;
