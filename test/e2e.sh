@@ -271,10 +271,14 @@ check "設定の問題は、1 つずつではなく、まとめて表示して�
 start_gate_token "" && run "rm -f /w/config/github_token && mkdir /w/config/github_token" && docker restart "$CONTAINER_PREFIX-gate" >/dev/null 2>&1 || true
 check "PAT: github_token を読めなければ、そう表示して起動しない" 'gate_stopped "github_token を読めません"'
 run "rmdir /w/config/github_token"
-start_gate_token "$GITHUB_TOKEN"
+start_gate_token "$GITHUB_TOKEN" --env UPSTREAM=git@github.com:repo.git
+gate_stopped "UPSTREAM を https" || true   # PAT だけで、UPSTREAM が SSH の形なので止まる（このメッセージは出てよい）
+https_messages=$(docker logs "$CONTAINER_PREFIX-gate" 2>&1 | grep -c "UPSTREAM を https" || true)
 run "cp /w/github_key_plain /w/config/github_key"
 docker restart "$CONTAINER_PREFIX-gate" >/dev/null 2>&1 || true
-check "github_key と github_token の両方があれば起動しない" 'gate_stopped "両方があります"'
+# 両方あるときは、どちらを使うつもりか分からないので、UPSTREAM の形についてのメッセージは出さない（再起動の後に増えない）
+check "github_key と github_token の両方があれば起動しない（UPSTREAM の形のメッセージは出さない）" \
+  'gate_stopped "両方があります" && [ "$(docker logs "$CONTAINER_PREFIX-gate" 2>&1 | grep -c "UPSTREAM を https" || true)" -eq "$https_messages" ]'
 run "rm -f /w/config/github_token"
 start_gate_token "" --env UPSTREAM=https://github.com/git/repo.git
 run "rm -f /w/config/github_token && cp /w/github_key_plain /w/config/github_key"

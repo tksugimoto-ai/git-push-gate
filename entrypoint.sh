@@ -49,15 +49,21 @@ else
 fi
 
 # GitHub への接続は、SSH 鍵（github_key）か PAT（github_token、HTTPS）のどちらか一方
+# 両方あるときは、どちらを使うつもりか分からないので、UPSTREAM の形や中身は確かめない
+# （「PAT なら UPSTREAM を https に」なども表示すると、鍵を使うつもりの人が UPSTREAM を誤って直しかねない）
 if [ -e "$CONFIG_DIR/github_token" ] && [ -e "$CONFIG_DIR/github_key" ]; then
   problem "$CONFIG_DIR に github_key と github_token の両方があります（どちらか一方にしてください）"
+  auth_method=both
+elif [ -e "$CONFIG_DIR/github_token" ]; then
+  auth_method=token
+else
+  auth_method=key
 fi
-if [ -e "$CONFIG_DIR/github_token" ]; then auth_method=token; else auth_method=key; fi
 # UPSTREAM は 1 行だけ（grep は行ごとに調べるので、正しい行を足した複数行がすり抜けないように）
 case "$UPSTREAM" in *"$NEWLINE"*) problem "UPSTREAM に改行があります"; UPSTREAM="" ;; esac
 # UPSTREAM の形も、接続のしかたに合っていることを確かめる（取り違えて、意図しない認証情報で接続しないように）。
 # PAT のときのエラーには UPSTREAM を表示しない（トークンが書かれていると、ログに残るため）
-[ -z "$UPSTREAM" ] || case "$auth_method:$UPSTREAM" in
+[ -z "$UPSTREAM" ] || [ "$auth_method" = both ] || case "$auth_method:$UPSTREAM" in
   token:https://*)
     # URL にはホスト名・ポート・パスだけを許す（ユーザー名やトークンを URL に書くと、記録やエラーに出る）
     printf '%s\n' "$UPSTREAM" | grep -Exq 'https://[A-Za-z0-9.-]+(:[0-9]+)?/[A-Za-z0-9._/-]+' \
@@ -75,7 +81,7 @@ if [ "$auth_method" = token ]; then
       *) [ "${#github_token}" -ge 20 ] || problem "$CONFIG_DIR/github_token が短すぎます（トークンを書いてください）" ;;
     esac
   fi
-else
+elif [ "$auth_method" = key ]; then
   for file in github_key known_hosts; do
     [ -s "$CONFIG_DIR/$file" ] || problem "$CONFIG_DIR/$file がありません（PAT を使うなら、代わりに github_token を置く）"
   done
