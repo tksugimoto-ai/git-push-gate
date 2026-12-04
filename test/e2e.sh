@@ -171,6 +171,9 @@ mv "$CLONE_DIR/config" "$CLONE_DIR/config.saved"
 check "config/ がなければ compose は止まり、config/ を作らない" \
   '! compose up --detach --force-recreate --no-build >"$WORK_DIR/out" 2>&1 && grep -q "bind source path does not exist" "$WORK_DIR/out" && [ ! -e "$CLONE_DIR/config" ]'
 mv "$CLONE_DIR/config.saved" "$CLONE_DIR/config"
+# 例の compose（devcontainer の compose に入れる形）も、設定ディレクトリを作らない指定になっている
+check "examples/compose.yaml も、設定ディレクトリがなければ作らない指定になっている" \
+  'docker compose -f "$ROOT/examples/compose.yaml" config >"$WORK_DIR/out" 2>&1 && grep -q "create_host_path: false" "$WORK_DIR/out"'
 compose down --volumes --rmi local >/dev/null 2>&1
 
 # client/setup.sh: devcontainer に見立てたコンテナの中で実行し、push 先をゲートに向ける
