@@ -106,10 +106,11 @@ devcontainer (エージェント)                git-push-gate コンテナ     
 | 設定ディレクトリ | clone したディレクトリの `config/` | ワークスペースの外（例: `~/.config/git-push-gate/REPO`） |
 | devcontainer から見たゲート（手順 5 で使う） | Docker Desktop（Mac / Windows。WSL2 バックエンドを含む）なら `host.docker.internal`、それ以外（Linux・WSL に直接入れた Docker Engine）なら docker0 の IP（多くは `172.17.0.1`）。ポートは `2222` | `git-push-gate`。ポートは `22` |
 | ホストでゲートを操作するコマンド | clone したディレクトリで `docker compose exec git-push-gate …`、`docker compose restart git-push-gate` | コンテナ名を指定して `docker exec -it <コンテナ名> …`、`docker restart <コンテナ名>` |
+| ゲートの状態とログ | `docker compose ps`、`docker compose logs git-push-gate` | `docker ps -a --filter label=com.docker.compose.service=git-push-gate`、`docker logs <コンテナ名>` |
 
 - A で devcontainer とつなぐのにポートをホストに公開するのは、devcontainer が既定の bridge ネットワークで動くのでコンテナ名では届かず、Feature では `--network` を指定できないためです。
 - compose 方式の devcontainer でも、devcontainer.json の `dockerComposeFile` に書かれたファイルしか読まれません（`docker-compose.override.yml` や `COMPOSE_FILE` は使われない）。B でゲートを足すには、compose のファイルか devcontainer.json の変更が要ります。変えたくなければ A にします。
-- B では、VS Code が compose のプロジェクト名を変えるので、`docker compose exec` ではなく、コンテナ名を指定します。コンテナ名は `docker ps --filter label=com.docker.compose.service=git-push-gate --format '{{.Names}}'` で分かります。エージェントが書き換えられる compose のファイルを、ホストで読ませずに済みます。
+- B では、VS Code が compose のプロジェクト名を変えるので、`docker compose exec` ではなく、コンテナ名を指定します。コンテナ名は `docker ps -a --filter label=com.docker.compose.service=git-push-gate --format '{{.Names}}'` で分かります（`-a` を付けると、止まっているゲートも出る）。エージェントが書き換えられる compose のファイルを、ホストで読ませずに済みます。
 - 以下のコマンドは A の形で書きます。B では、上の表のとおりに読み替えてください。
 
 ### 2. 設定ディレクトリを作る
@@ -215,7 +216,7 @@ docker compose logs git-push-gate              # 起動できたか、GitHub か
 
 `0.0.0.0` には公開しないでください（LAN に公開されます）。Docker Desktop の経路は、Windows の Docker Desktop（WSL2 のバックエンド）で確認済みです（2026-11）。Mac は未確認です。
 
-B（devcontainer の compose に入れる）: [examples/compose.yaml](examples/compose.yaml) のように、devcontainer の compose にゲートのサービスを足します。
+B（devcontainer の compose に入れる）: [examples/compose.yaml](examples/compose.yaml) のように、devcontainer の compose にゲートのサービスを足します。devcontainer を起動（リビルド）すると、一緒に起動します。起動できたかは、`docker logs <コンテナ名>` で確かめます。
 
 環境変数は、A では `.env`、B では compose のファイルの `environment` に書きます。
 
@@ -236,8 +237,8 @@ B（devcontainer の compose に入れる）: [examples/compose.yaml](examples/c
 
 #### 起動しないとき
 
-- `docker compose up` が、コンテナを作る前に止まることがあります（`UPSTREAM` がない、設定ディレクトリがない、など）。このときはコンテナがないので、ログはなく、`docker compose up` を実行した端末に出たメッセージが手がかりです。
-- コンテナが起動に失敗すると、再起動を繰り返します（`docker compose ps` で `Restarting` と表示される）。理由は `docker compose logs git-push-gate` で見られます。設定の問題は、まとめて表示されます。
+- コンテナを作る前に止まることがあります（`UPSTREAM` がない、設定ディレクトリがない、など）。このときはコンテナがないので、ログはありません。A では `docker compose up` を実行した端末に、B では VS Code の Dev Containers のログ（devcontainer の起動に失敗したときに表示される）に、メッセージが出ます。B では、ゲートが起動できないと devcontainer ごと起動に失敗します。
+- コンテナが起動に失敗したときは、上の表の「ゲートの状態とログ」のコマンドで理由を見ます（A では `Restarting` と表示されて再起動を繰り返し、B では再起動の設定がないので `Exited` で止まる）。設定の問題は、まとめて表示されます。
 - `logs` コマンド（下記「ログを見る」）は、動いているコンテナの中で実行するものなので、起動に失敗しているときは使えません。
 
 ### 5. devcontainer の push 先を、ゲートに向ける
